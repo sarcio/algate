@@ -1,6 +1,6 @@
 # algate
 
-AI LLM gate — **v0.1.0**
+AI LLM gate — **v0.2.0** ([릴리스 노트](RELEASE_NOTES.md))
 
 Claude Code, Codex CLI, LLM SDK가 쓰는 토큰과 비용을 내 컴퓨터에서 집계해 보여주는 프록시입니다. 클라이언트의 base URL만 algate로 바꾸면 되고, 요청, 응답, 인증 헤더는 그대로 통과합니다. 이 저장소에는 실행 파일만 있습니다.
 
@@ -11,9 +11,7 @@ Claude Code ──▶ algate (127.0.0.1:6610) ──▶ api.anthropic.com
                    └─ 대시보드 http://127.0.0.1:6610/
 ```
 
-- **관측만 합니다.** 호출을 막거나 바꾸지 않습니다. 키 관리, 라우팅, 속도 제한 기능은 없습니다.
-- **밖으로 보내지 않습니다.** 기록은 내 디스크에만 쌓이고, algate가 연결하는 곳은 LLM 공급자뿐입니다.
-- **설치할 것이 없습니다.** 바이너리 하나이고 DB나 별도 서버가 필요 없습니다.
+호출을 막거나 바꾸지 않으며 키 관리, 라우팅, 속도 제한 기능은 없습니다. 사용량 기록은 기본적으로 로컬 디스크에만 저장하고, `-export-url`을 지정하면 수집 서버로도 전송합니다. 바이너리 하나로 실행하며 별도 DB는 필요하지 않습니다.
 
 ## 설치
 자기 환경에 맞는 파일을 받습니다.
@@ -117,7 +115,7 @@ sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keyc
 ```json
 {"timestamp":"2026-11-30T10:07:13Z","provider":"anthropic","model":"claude-sonnet-5-5","app":"claude-code","feature":"my-host","source":"proxy","prompt_tokens":3436,"completion_tokens":2336,"total_tokens":5772,"cache_read_tokens":16226,"cache_write_tokens":1828,"latency_ms":38807,"ttft_ms":503,"status_code":200,"cost_usd":0.038,"streaming":true}
 ```
-에러가 나면 `error`, `error_code`가, 모델이 툴을 부르면 `tool_calls`(이름과 ID)가 붙습니다. JSONL이라 `jq` 등으로 직접 집계할 수 있습니다.
+에러가 나면 `error`, `error_code`가, 모델이 툴을 부르면 `tool_calls`(이름과 ID)가 붙습니다. 1시간 캐시에 쓴 토큰이 있으면 `cache_write_1h_tokens`가, fast mode나 미국 한정 추론이면 `speed`, `inference_geo`가 붙습니다. JSONL이라 `jq` 등으로 직접 집계할 수 있습니다.
 
 | 경로 | 형식 |
 |---|---|
@@ -135,17 +133,35 @@ sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keyc
 - **키가 지나가는 경로입니다.** 받은 파일은 `SHA256SUMS`로 확인하고 쓰세요.
 
 ## 단가와 비용
-비용은 내장 단가표(1M 토큰당 USD)로 계산한 **추정치**입니다.
+비용은 내장 단가표(1M 토큰당 USD)로 계산한 **추정치**입니다. 단가표는 Anthropic과 OpenAI의 공식 가격표 가운데 표준(Standard) 단가를 따르며, 기준일은 대시보드 아래와 `GET /stats`의 `prices_as_of`에 나옵니다(v0.2.0은 2026-11-30).
+
+반영하는 것:
+- 입력, 출력, 캐시 읽기, 캐시 쓰기 단가. Anthropic의 캐시 쓰기는 5분과 1시간을 구분합니다.
+- 프롬프트 길이에 따른 단가. Claude Haiku 5.5는 100K 토큰 초과, OpenAI 주력 모델은 272K 토큰 초과 요청에 높은 단가를 적용합니다.
+- Anthropic fast mode(2배)와 미국 한정 추론(1.1배)
+
+반영하지 않는 것:
+- OpenAI의 Fast mode, Flex, Batch 요금과 지역 처리 할증, 캐시 쓰기 요금
+- Amazon Bedrock, Vertex AI 등 클라우드 사업자의 자체 단가, 개별 계약 할인
+- 웹 검색 같은 서버 툴의 건당 요금
+
+알아둘 점:
 - Claude 구독이나 ChatGPT 구독으로 쓴 호출은 토큰당 과금이 아니므로 "API로 썼다면" 기준의 환산값입니다.
-- 단가표에 없는 모델은 비용이 0으로 잡히고 대시보드에 "단가 없음"으로 표시됩니다. JSON 파일을 만들어 `-pricing`으로 지정하면 됩니다. 키는 `공급자:모델 ID의 일부`입니다.
+- 단가표에 없는 모델은 비용이 0으로 잡히고 대시보드에 "단가 없음"으로 표시됩니다. 새 모델이 같은 계열의 옛 단가를 물려받지 않습니다.
+- 이미 기록된 호출의 비용은 다시 계산하지 않습니다.
+
+단가를 추가하거나 바꾸려면 JSON 파일을 만들어 `-pricing`으로 지정합니다. 키는 `공급자:모델 이름`이고 내장 단가표보다 먼저 적용됩니다.
 
 ```json
 {
-  "openai:gpt-5.6": { "in": 3.0, "out": 15.0, "cache_read": 0.3 },
-  "anthropic:opus-5-5": { "in": 4.0, "out": 20.0, "cache_read": 0.2, "cache_write": 5.0 }
+  "anthropic:opus-6": { "in": 4.0, "out": 20.0, "cache_read": 0.2, "cache_write": 5.0, "cache_write_1h": 8.0 },
+  "openai:gpt-7-sol": { "in": 3.0, "out": 15.0, "cache_read": 0.3,
+                        "long_over": 272000, "long": { "in": 6.0, "out": 22.5, "cache_read": 0.6 } }
 }
 ```
-이미 기록된 호출의 비용은 다시 계산하지 않습니다.
+- 모델 이름은 모델 ID 안에 들어 있으면 맞는 것으로 봅니다. 다만 뒤에 버전 숫자가 더 이어지면 다른 모델로 봅니다(`opus-6`은 `claude-opus-6-20270101`에 맞고 `claude-opus-6-5`에는 맞지 않음).
+- `cache_read`, `cache_write`, `cache_write_1h`를 생략하면 Anthropic은 입력 단가의 0.1배, 1.25배, 2배로, 그 밖에는 캐시 읽기를 입력 단가로 계산합니다.
+- `long_over`는 프롬프트 토큰 수(캐시 포함) 기준이고, 넘으면 `long`의 단가를 씁니다.
 
 ## 그 밖의 주소
 | 주소 | 내용 |
